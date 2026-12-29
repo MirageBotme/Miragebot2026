@@ -216,6 +216,13 @@ const healthServer = http.createServer(async (req, res) => {
   if (pathname.startsWith('/api/')) {
     if (!hasAdminKey(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
     try {
+      if (req.method === 'GET' && pathname === '/api/approved-whitelist') {
+        if (!client.isReady()) return sendJson(res, 503, { ok: false, error: 'bot_not_ready' });
+        const approved = await getApprovedWhitelist();
+        return sendJson(res, 200, {
+          entries: [...approved].map(([steamId, name]) => ({ steamId, name })),
+        });
+      }
       if (req.method === 'POST' && pathname === '/api/server-status') {
         if (!client.isReady()) return sendJson(res, 503, { ok: false, error: 'bot_not_ready' });
         const body = await readBody(req);
