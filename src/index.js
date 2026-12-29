@@ -437,8 +437,10 @@ async function handleVerificationDecision(interaction, approved) {
     await interaction.reply({ content: 'คำขอนี้ถูกตัดสินไปแล้ว', ephemeral: true });
     return;
   }
-  await interaction.deferReply({ ephemeral: true });
-  await interaction.editReply(approved ? 'กำลังมอบ role และเพิ่ม whitelist…' : 'กำลังบันทึกผล Not Verified…');
+  await interaction.reply({
+    content: approved ? 'รับคำสั่งแล้ว กำลังมอบ role และบันทึก whitelist…' : 'รับคำสั่งแล้ว กำลังบันทึกผล Not Verified…',
+    ephemeral: true,
+  });
   const userId = embedField(old, 'Discord user ID');
   const steamId = embedField(old, 'Steam ID');
   const steamName = embedField(old, 'Steam name');
