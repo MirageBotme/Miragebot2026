@@ -279,7 +279,10 @@ function verificationDecisionView() {
 
 async function verificationRole(guild, kind) {
   const roleSettings = configured(guild.id, 'verificationRoles') || {};
-  const roleId = kind === 'verified' ? roleSettings.verified : roleSettings.notVerified;
+  const envRoleId = kind === 'verified'
+    ? process.env.VERIFIED_ROLE_ID?.trim()
+    : process.env.NOT_VERIFIED_ROLE_ID?.trim();
+  const roleId = envRoleId || (kind === 'verified' ? roleSettings.verified : roleSettings.notVerified);
   const selected = roleId ? await guild.roles.fetch(roleId).catch(() => null) : null;
   if (selected) return selected;
   const fallbackName = kind === 'verified' ? 'Verified' : 'Not Verified';
@@ -383,9 +386,9 @@ async function handleVerify(interaction) {
   const rawId = interaction.fields.getTextInputValue('discord_id').trim();
   const steamId = interaction.fields.getTextInputValue('steam_id').trim();
   const steamName = interaction.fields.getTextInputValue('steam_name').trim();
-  if (!/^\d{5,20}$/.test(rawId) || rawId !== interaction.user.id) {
-    await interaction.editReply('Discord ID ไม่ตรงกับบัญชีที่กด Verify');
-    void logVerification(interaction, false, 'Discord ID ไม่ตรงกับบัญชีที่กด Verify', steamName)
+  if (!/^\d{5,20}$/.test(rawId)) {
+    await interaction.editReply('Discord ID ต้องเป็นตัวเลข 5–20 หลัก');
+    void logVerification(interaction, false, 'Discord ID ต้องเป็นตัวเลข 5–20 หลัก', steamName)
       .catch(error => console.error('Verification failure log failed:', error.message));
     return;
   }
@@ -405,12 +408,14 @@ async function handleVerify(interaction) {
     return interaction.editReply('บัญชีนี้มี role ที่ตั้งไว้สำหรับผู้ผ่าน Verify อยู่แล้ว');
   }
   const safeName = steamName.trim().slice(0, 64) || 'ไม่ระบุ';
+  const discordIdMatchesSubmitter = rawId === interaction.user.id;
   const requestEmbed = new EmbedBuilder()
     .setTitle('Mirage Verification Request')
     .setColor(0xf0ad4e)
     .addFields(
       { name: 'Discord user ID', value: interaction.user.id, inline: true },
       { name: 'Discord ID', value: rawId, inline: true },
+      { name: 'ผู้ส่งคำขอ', value: `${interaction.user} (ID: ${interaction.user.id})${discordIdMatchesSubmitter ? '' : '\n⚠️ ID ที่กรอกไม่ตรงกับผู้ส่ง'}` },
       { name: 'Steam ID', value: steamId, inline: true },
       { name: 'Steam name', value: safeName },
       { name: 'Status', value: '⏳ Pending admin approval' },
