@@ -366,8 +366,9 @@ async function logVerification(interaction, verified, reason, steamName) {
 }
 
 async function handleVerify(interaction) {
-  await interaction.deferReply({ ephemeral: true });
-  await interaction.editReply('กำลังตรวจสอบ Discord ID และ Steam ID…');
+  // Reply with visible progress immediately. A deferred reply leaves Discord's
+  // indefinite "thinking" state visible if a later request stalls.
+  await interaction.reply({ content: 'กำลังตรวจสอบ Discord ID และ Steam ID…', ephemeral: true });
   const rawId = interaction.fields.getTextInputValue('discord_id').trim();
   const steamId = interaction.fields.getTextInputValue('steam_id').trim();
   const steamName = interaction.fields.getTextInputValue('steam_name').trim();
