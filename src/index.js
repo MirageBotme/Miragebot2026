@@ -5,6 +5,7 @@ const http = require('node:http');
 const path = require('node:path');
 const chokidar = require('chokidar');
 const {
+  AttachmentBuilder,
   ActionRowBuilder,
   ActivityType,
   ButtonBuilder,
@@ -36,6 +37,8 @@ const launcherFile = path.join(adminRoot, 'launcher-update-local', 'latest.json'
 const statusFile = path.join(adminRoot, 'server-status.json');
 const dataDir = path.join(__dirname, '..', 'bot-data');
 const settingsFile = path.join(dataDir, 'settings.json');
+const serverOpenImage = path.join(__dirname, '..', 'assets', 'server-open.jpeg');
+const serverOpenImageMarker = 'Mirage Server Open Announcement';
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(adminRoot, { recursive: true });
 
@@ -97,6 +100,7 @@ const client = new Client({ intents: [
 ] });
 let runtimeServerStatus = null;
 let runtimeLauncherVersion = null;
+let approvedWhitelistCache = null;
 
 async function loadServerStatusFromDiscord() {
   if (runtimeServerStatus) return runtimeServerStatus;
@@ -149,30 +153,32 @@ function embedField(embed, name) {
   return embed?.fields?.find(field => field.name.toLowerCase() === name.toLowerCase())?.value || '';
 }
 
-async function listVerificationRequests() {
+async function getApprovedWhitelist() {
+  if (approvedWhitelistCache) return approvedWhitelistCache;
   const channel = await getVerifyChannel();
   if (!channel?.isTextBased() || !channel.messages) throw new Error('verify_channel_not_configured');
-  const messages = await channel.messages.fetch({ limit: 100 });
-  return [...messages.values()]
-    .filter(message => message.author.id === client.user.id && message.embeds[0]?.title === 'Mirage Verification Request')
-    .map(message => {
+  const approved = new Map();
+  let before;
+  while (true) {
+    const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
+    for (const message of messages.values()) {
       const embed = message.embeds[0];
-      return {
-        id: message.id,
-        userId: embedField(embed, 'Discord user ID'),
-        discordId: embedField(embed, 'Discord ID'),
-        steamId: embedField(embed, 'Steam ID'),
-        steamName: embedField(embed, 'Steam name'),
-        status: embedField(embed, 'Status'),
-        createdAt: message.createdAt.toISOString(),
-      };
-    })
-    .filter(request => request.status.startsWith('⏳') || request.status.toLowerCase() === 'pending')
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      if (message.author.id !== client.user.id || embed?.title !== 'Mirage Verification Request') continue;
+      if (!embedField(embed, 'Status').startsWith('✅ Verified')) continue;
+      const steamId = embedField(embed, 'Steam ID');
+      if (/^\d{5,20}$/.test(steamId) && !approved.has(steamId)) {
+        approved.set(steamId, embedField(embed, 'Steam name'));
+      }
+    }
+    if (messages.size < 100) break;
+    before = messages.last()?.id;
+    if (!before) break;
+  }
+  approvedWhitelistCache = approved;
+  return approved;
 }
 
-// Render Web Services require an HTTP listener. Keep this endpoint tiny so it
-// only answers health checks and does not poll any external service.
+// Render health endpoint and event-driven bot bridge; no polling loop is used.
 const healthServer = http.createServer(async (req, res) => {
   const pathname = new URL(req.url || '/', 'http://localhost').pathname;
   if (req.method === 'GET' && (pathname === '/' || pathname === '/healthz')) {
@@ -184,52 +190,44 @@ const healthServer = http.createServer(async (req, res) => {
     sendJson(res, 200, { status });
     return;
   }
+  if (req.method === 'GET' && pathname === '/api/launcher-state') {
+    try {
+      const status = await loadServerStatusFromDiscord();
+      const steamId = new URL(req.url || '/', 'http://localhost').searchParams.get('steamId') || '';
+      let approved = new Map();
+      if (/^\d{5,20}$/.test(steamId) && client.isReady()) {
+        try { approved = await getApprovedWhitelist(); }
+        catch (error) { console.error('Approved whitelist read failed:', error.message); }
+      }
+      sendJson(res, 200, { status, whitelisted: approved.has(steamId), steamName: approved.get(steamId) || '' });
+    } catch (error) {
+      console.error('Launcher state request failed:', error.message);
+      sendJson(res, 503, { status: 'closed', whitelisted: false, error: error.message });
+    }
+    return;
+  }
   if (pathname.startsWith('/api/')) {
     if (!hasAdminKey(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
     try {
-      if (req.method === 'GET' && pathname === '/api/verification-requests') {
-        if (!client.isReady()) return sendJson(res, 503, { ok: false, error: 'bot_not_ready' });
-        const requests = await listVerificationRequests();
-        return sendJson(res, 200, { requests });
-      }
       if (req.method === 'POST' && pathname === '/api/server-status') {
         if (!client.isReady()) return sendJson(res, 503, { ok: false, error: 'bot_not_ready' });
         const body = await readBody(req);
         const status = String(body.status || '').toLowerCase();
         if (!['open', 'closed'].includes(status)) return sendJson(res, 400, { ok: false, error: 'invalid_status' });
+        const previousStatus = await loadServerStatusFromDiscord();
+        const previousVersion = runtimeLauncherVersion;
         runtimeServerStatus = status;
         if (typeof body.launcherVersion === 'string') runtimeLauncherVersion = body.launcherVersion.trim().slice(0, 40) || null;
-        await refreshStatusEmbeds();
-        return sendJson(res, 200, { ok: true, status });
-      }
-      const decisionMatch = pathname.match(/^\/api\/verification-requests\/([0-9]+)\/decision$/);
-      if (req.method === 'POST' && decisionMatch) {
-        const body = await readBody(req);
-        const status = String(body.status || '').toLowerCase();
-        if (!['approved', 'rejected'].includes(status)) return sendJson(res, 400, { ok: false, error: 'invalid_decision' });
-        const channel = await getVerifyChannel();
-        if (!channel?.isTextBased()) return sendJson(res, 503, { ok: false, error: 'verify_channel_not_configured' });
-        const message = await channel.messages.fetch(decisionMatch[1]).catch(() => null);
-        if (!message || message.embeds[0]?.title !== 'Mirage Verification Request') return sendJson(res, 404, { ok: false, error: 'request_not_found' });
-        const old = message.embeds[0];
-        if (!(embedField(old, 'Status').startsWith('⏳') || embedField(old, 'Status').toLowerCase() === 'pending'))
-          return sendJson(res, 409, { ok: false, error: 'request_already_decided' });
-        const userId = embedField(old, 'Discord user ID');
-        if (status === 'approved') {
-          const targetGuild = message.guild;
-          const member = await targetGuild.members.fetch(userId).catch(() => null);
-          if (!member) return sendJson(res, 404, { ok: false, error: 'member_not_found' });
-          let role = targetGuild.roles.cache.find(item => item.name === 'Verified');
-          role ||= await targetGuild.roles.create({ name: 'Verified', reason: 'Mirage ADMIN approved verification request' });
-          await member.roles.add(role, 'Mirage ADMIN approved verification request');
+        try {
+          await refreshStatusEmbeds({
+            announceOpen: previousStatus !== 'open' && status === 'open',
+            clearOpenImage: previousStatus === 'open' && status === 'closed',
+          });
+        } catch (error) {
+          runtimeServerStatus = previousStatus;
+          runtimeLauncherVersion = previousVersion;
+          throw error;
         }
-        const updated = EmbedBuilder.from(old)
-          .setColor(status === 'approved' ? 0x35c46a : 0xd94b4b)
-          .setFields(old.fields.map(field => field.name === 'Status'
-            ? { name: 'Status', value: status === 'approved' ? '✅ Approved' : '❌ Rejected', inline: field.inline }
-            : field))
-          .setTimestamp();
-        await message.edit({ embeds: [updated] });
         return sendJson(res, 200, { ok: true, status });
       }
       return sendJson(res, 404, { ok: false, error: 'not_found' });
@@ -255,6 +253,13 @@ async function registerCommands() {
 function verifyView() {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('mirage:verify').setLabel('Verify').setStyle(ButtonStyle.Success),
+  );
+}
+
+function verificationDecisionView() {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('mirage:verify-approve').setLabel('Verify').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('mirage:verify-reject').setLabel('ไม่ Verify').setStyle(ButtonStyle.Danger),
   );
 }
 
@@ -296,6 +301,7 @@ async function setup(interaction) {
     await interaction.reply({ content: `ตั้งค่าห้อง Verify เป็น ${channel} แล้ว`, ephemeral: true });
   } else if (sub === 'verifypp') {
     saveSetting(interaction.guildId, 'verifypp', channel.id);
+    approvedWhitelistCache = null;
     await interaction.reply({ content: `ตั้งห้องผล Verify เป็น ${channel} แล้ว`, ephemeral: true });
   } else if (sub === 'dnth') {
     saveSetting(interaction.guildId, 'dnth', channel.id);
@@ -353,7 +359,15 @@ async function handleVerify(interaction) {
   if (!channel?.isTextBased()) {
     return interaction.reply({ content: 'ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน', ephemeral: true });
   }
-  const safeName = steamName.replace(/[`*_~|>\\]/g, '\\$&').slice(0, 200) || 'ไม่ระบุ';
+  const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+  if (!member) return interaction.reply({ content: 'ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord', ephemeral: true });
+  if (member.roles.cache.some(role => role.name === 'Verified')) {
+    return interaction.reply({ content: 'บัญชีนี้มี role Verified อยู่แล้ว', ephemeral: true });
+  }
+  let notVerifiedRole = interaction.guild.roles.cache.find(role => role.name === 'Not Verified');
+  notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification pending' });
+  await member.roles.add(notVerifiedRole, 'Verification request is pending admin approval');
+  const safeName = steamName.trim().slice(0, 64) || 'ไม่ระบุ';
   const requestEmbed = new EmbedBuilder()
     .setTitle('Mirage Verification Request')
     .setColor(0xf0ad4e)
@@ -365,12 +379,58 @@ async function handleVerify(interaction) {
       { name: 'Status', value: '⏳ Pending admin approval' },
     )
     .setTimestamp();
-  await channel.send({ embeds: [requestEmbed] });
-  await interaction.reply({ content: 'ส่งคำขอ Verify แล้ว รอแอดมินตรวจและอนุมัติใน Mirage ADMIN', ephemeral: true });
+  await channel.send({ embeds: [requestEmbed], components: [verificationDecisionView()] });
+  await interaction.reply({ content: 'ส่งคำขอ Verify แล้ว รอแอดมินกด Verify หรือ ไม่ Verify ในห้อง verifypp', ephemeral: true });
+}
+
+async function handleVerificationDecision(interaction, approved) {
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    await interaction.reply({ content: 'มีเฉพาะแอดมินเท่านั้นที่ตัดสินคำขอ Verify ได้', ephemeral: true });
+    return;
+  }
+  const old = interaction.message.embeds[0];
+  if (old?.title !== 'Mirage Verification Request') {
+    await interaction.reply({ content: 'ข้อความนี้ไม่ใช่คำขอ Verify', ephemeral: true });
+    return;
+  }
+  if (!embedField(old, 'Status').startsWith('⏳')) {
+    await interaction.reply({ content: 'คำขอนี้ถูกตัดสินไปแล้ว', ephemeral: true });
+    return;
+  }
+  await interaction.deferReply({ ephemeral: true });
+  const userId = embedField(old, 'Discord user ID');
+  const steamId = embedField(old, 'Steam ID');
+  const steamName = embedField(old, 'Steam name');
+  const member = await interaction.guild.members.fetch(userId).catch(() => null);
+  if (!member) return interaction.editReply('ไม่พบสมาชิกใน Discord; ยังไม่ได้อัปเดตยศ');
+  let notVerifiedRole = interaction.guild.roles.cache.find(item => item.name === 'Not Verified');
+  notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification status' });
+  if (approved) {
+    let role = interaction.guild.roles.cache.find(item => item.name === 'Verified');
+    role ||= await interaction.guild.roles.create({ name: 'Verified', reason: 'Verification approved by an administrator' });
+    if (member.roles.cache.has(notVerifiedRole.id)) await member.roles.remove(notVerifiedRole, 'Verification approved');
+    await member.roles.add(role, `Verified; Steam ID: ${steamId}`);
+    if (approvedWhitelistCache) approvedWhitelistCache.set(steamId, steamName);
+  } else {
+    const verifiedRole = interaction.guild.roles.cache.find(item => item.name === 'Verified');
+    if (verifiedRole && member.roles.cache.has(verifiedRole.id))
+      await member.roles.remove(verifiedRole, 'Verification was rejected');
+    if (!member.roles.cache.has(notVerifiedRole.id))
+      await member.roles.add(notVerifiedRole, 'Verification was rejected');
+  }
+  const statusText = approved ? '✅ Verified' : '❌ Not Verified';
+  const updated = EmbedBuilder.from(old)
+    .setColor(approved ? 0x35c46a : 0xd94b4b)
+    .setFields(old.fields.map(field => field.name === 'Status'
+      ? { name: 'Status', value: statusText, inline: field.inline }
+      : field))
+    .setTimestamp();
+  await interaction.message.edit({ embeds: [updated], components: [] });
+  await interaction.editReply(approved ? `อนุมัติ ${steamName} และเพิ่มเข้า whitelist แล้ว` : 'บันทึกผล Not Verified แล้ว');
 }
 
 let updateTimer;
-async function refreshStatusEmbeds() {
+async function refreshStatusEmbeds({ announceOpen = false, clearOpenImage = false } = {}) {
   let firstError = null;
   let foundChannel = false;
   for (const guild of client.guilds.cache.values()) {
@@ -390,6 +450,31 @@ async function refreshStatusEmbeds() {
       if (oldMessageId) {
         const previous = await channel.messages.fetch(oldMessageId).catch(() => null);
         if (previous) await previous.delete();
+      }
+      if (announceOpen) {
+        if (!fs.existsSync(serverOpenImage)) throw new Error('server_open_image_missing');
+        const announcement = new EmbedBuilder()
+          .setImage('attachment://server-open.jpeg')
+          .setFooter({ text: serverOpenImageMarker });
+        const imageMessage = await channel.send({
+          embeds: [announcement],
+          files: [new AttachmentBuilder(serverOpenImage, { name: 'server-open.jpeg' })],
+        });
+        saveSetting(guild.id, 'serverOpenAnnouncement', imageMessage.id);
+      }
+      if (clearOpenImage) {
+        const previousImageId = configured(guild.id, 'serverOpenAnnouncement');
+        const previousImage = previousImageId ? await channel.messages.fetch(previousImageId).catch(() => null) : null;
+        if (previousImage) await previousImage.delete();
+        const recent = await channel.messages.fetch({ limit: 50 });
+        for (const message of recent.values()) {
+          const markedAnnouncement = message.embeds.some(embed => embed.footer?.text === serverOpenImageMarker);
+          const legacyImage = [...message.attachments.values()].some(file => file.name === 'server-open.jpeg');
+          if (message.author.id === client.user.id && message.id !== previousImageId && (markedAnnouncement || legacyImage)) {
+            await message.delete();
+          }
+        }
+        saveSetting(guild.id, 'serverOpenAnnouncement', null);
       }
       saveSetting(guild.id, 'serverst', { channelId, messageId: replacement.id });
     } catch (error) {
@@ -425,6 +510,8 @@ client.on(Events.InteractionCreate, async interaction => {
   try {
     if (interaction.isChatInputCommand() && interaction.commandName === 'setup') await setup(interaction);
     else if (interaction.isButton() && interaction.customId === 'mirage:verify') await interaction.showModal(verificationModal());
+    else if (interaction.isButton() && interaction.customId === 'mirage:verify-approve') await handleVerificationDecision(interaction, true);
+    else if (interaction.isButton() && interaction.customId === 'mirage:verify-reject') await handleVerificationDecision(interaction, false);
     else if (interaction.isModalSubmit() && interaction.customId === 'mirage:verify-form') await handleVerify(interaction);
   } catch (error) {
     console.error('Interaction failed:', error);
