@@ -149,7 +149,11 @@ async function readBody(req, maxBytes = 16384) {
 async function getVerifyChannel() {
   const id = process.env.VERIFYPP_CHANNEL_ID?.trim() ||
     (guildId ? configured(guildId, 'verifypp') : null);
-  return id ? client.channels.fetch(id).catch(() => null) : null;
+  if (!id) return null;
+  return client.channels.cache.get(id) || await client.channels.fetch(id).catch(error => {
+    console.error('Verify channel fetch failed:', error.message);
+    return null;
+  });
 }
 
 function embedField(embed, name) {
@@ -384,11 +388,11 @@ async function handleVerify(interaction) {
       .catch(error => console.error('Verification failure log failed:', error.message));
     return;
   }
+  await interaction.editReply('ข้อมูลถูกต้อง กำลังส่งคำขอไปยังห้อง verifypp…');
   const channel = await getVerifyChannel();
   if (!channel?.isTextBased()) {
     return interaction.editReply('ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน');
   }
-  await interaction.editReply('ข้อมูลถูกต้อง กำลังส่งคำขอ Verify…');
   const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
   if (!member) return interaction.editReply('ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord');
   const existingVerifiedRole = await verificationRole(interaction.guild, 'verified');
