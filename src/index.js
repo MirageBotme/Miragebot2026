@@ -393,15 +393,11 @@ async function handleVerify(interaction) {
   if (!channel?.isTextBased()) {
     return interaction.editReply('ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน');
   }
-  const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-  if (!member) return interaction.editReply('ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord');
-  const existingVerifiedRole = await verificationRole(interaction.guild, 'verified');
-  if (existingVerifiedRole && member.roles.cache.has(existingVerifiedRole.id)) {
+  const memberRoles = interaction.member?.roles?.cache;
+  const configuredVerifiedId = configured(interaction.guildId, 'verificationRoles')?.verified;
+  if (configuredVerifiedId && memberRoles?.has(configuredVerifiedId)) {
     return interaction.editReply('บัญชีนี้มี role ที่ตั้งไว้สำหรับผู้ผ่าน Verify อยู่แล้ว');
   }
-  let notVerifiedRole = await verificationRole(interaction.guild, 'notVerified');
-  notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification pending' });
-  await member.roles.add(notVerifiedRole, 'Verification request is pending admin approval');
   const safeName = steamName.trim().slice(0, 64) || 'ไม่ระบุ';
   const requestEmbed = new EmbedBuilder()
     .setTitle('Mirage Verification Request')
@@ -415,6 +411,16 @@ async function handleVerify(interaction) {
     )
     .setTimestamp();
   await channel.send({ embeds: [requestEmbed], components: [verificationDecisionView()] });
+  await interaction.editReply('ส่งคำขอถึงแอดมินแล้ว กำลังตั้งยศ Not Verified…');
+  try {
+    const member = await interaction.guild.members.fetch(interaction.user.id);
+    let notVerifiedRole = await verificationRole(interaction.guild, 'notVerified');
+    notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification pending' });
+    await member.roles.add(notVerifiedRole, 'Verification request is pending admin approval');
+    console.log(`Verification request sent and Not Verified role assigned: ${interaction.user.id}`);
+  } catch (error) {
+    console.error(`Verification request sent, but Not Verified role assignment failed for ${interaction.user.id}:`, error.message);
+  }
   await interaction.editReply('ส่งคำขอ Verify แล้ว รอแอดมินกด Verify หรือ ไม่ Verify ในห้อง verifypp');
 }
 
