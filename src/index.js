@@ -85,7 +85,9 @@ const setupCommand = new SlashCommandBuilder()
   .setDescription('ตั้งค่าระบบ Mirage')
   .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
   .addSubcommand(sub => sub.setName('verify').setDescription('ตั้งห้องปุ่ม Verify')
-    .addChannelOption(opt => opt.setName('channel').setDescription('ห้องที่จะวางปุ่ม Verify').setRequired(true)))
+    .addChannelOption(opt => opt.setName('channel').setDescription('ห้องที่จะวางปุ่ม Verify').setRequired(true))
+    .addRoleOption(opt => opt.setName('verified_role').setDescription('ยศเมื่อผ่าน Verify').setRequired(true))
+    .addRoleOption(opt => opt.setName('not_verified_role').setDescription('ยศระหว่างรอหรือไม่ผ่าน').setRequired(true)))
   .addSubcommand(sub => sub.setName('verifypp').setDescription('ตั้งห้องรับผล Verify')
     .addChannelOption(opt => opt.setName('channel').setDescription('ห้องสำหรับกล่องผล Verify').setRequired(true)))
   .addSubcommand(sub => sub.setName('dnth').setDescription('ตั้งห้องดักสแปม: ผู้พิมพ์จะถูกแบนถาวร')
@@ -263,6 +265,15 @@ function verificationDecisionView() {
   );
 }
 
+async function verificationRole(guild, kind) {
+  const roleSettings = configured(guild.id, 'verificationRoles') || {};
+  const roleId = kind === 'verified' ? roleSettings.verified : roleSettings.notVerified;
+  const selected = roleId ? await guild.roles.fetch(roleId).catch(() => null) : null;
+  if (selected) return selected;
+  const fallbackName = kind === 'verified' ? 'Verified' : 'Not Verified';
+  return guild.roles.cache.find(role => role.name === fallbackName) || null;
+}
+
 function verificationModal() {
   const modal = new ModalBuilder().setCustomId('mirage:verify-form').setTitle('ยืนยันตัวตน Mirage');
   const discordId = new TextInputBuilder().setCustomId('discord_id').setLabel('Discord ID ของคุณ')
@@ -291,14 +302,24 @@ async function setup(interaction) {
   }
 
   if (sub === 'verify') {
+    const verifiedRole = interaction.options.getRole('verified_role');
+    const notVerifiedRole = interaction.options.getRole('not_verified_role');
+    if (verifiedRole.id === notVerifiedRole.id) {
+      await interaction.reply({ content: 'กรุณาเลือกยศผ่านและยศไม่ผ่านให้ต่างกัน', ephemeral: true });
+      return;
+    }
+    saveSetting(interaction.guildId, 'verificationRoles', {
+      verified: verifiedRole.id,
+      notVerified: notVerifiedRole.id,
+    });
     await channel.send({
       embeds: [new EmbedBuilder().setTitle('Mirage Verification')
-        .setDescription('กดปุ่มด้านล่าง กรอก Discord ID, Steam ID และ Steam name แล้วรอแอดมินอนุมัติใน Mirage ADMIN.')
+        .setDescription('กดปุ่มด้านล่าง กรอก Discord ID, Steam ID และ Steam name แล้วรอแอดมินกด Verify ในห้อง verifypp.')
         .setColor(0x5865f2)],
       components: [verifyView()],
     });
     saveSetting(interaction.guildId, 'verify', channel.id);
-    await interaction.reply({ content: `ตั้งค่าห้อง Verify เป็น ${channel} แล้ว`, ephemeral: true });
+    await interaction.reply({ content: `ตั้งค่าห้อง Verify เป็น ${channel} และเลือกยศ ${verifiedRole} / ${notVerifiedRole} แล้ว`, ephemeral: true });
   } else if (sub === 'verifypp') {
     saveSetting(interaction.guildId, 'verifypp', channel.id);
     approvedWhitelistCache = null;
@@ -361,10 +382,11 @@ async function handleVerify(interaction) {
   }
   const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
   if (!member) return interaction.reply({ content: 'ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord', ephemeral: true });
-  if (member.roles.cache.some(role => role.name === 'Verified')) {
+  const existingVerifiedRole = await verificationRole(interaction.guild, 'verified');
+  if (existingVerifiedRole && member.roles.cache.has(existingVerifiedRole.id)) {
     return interaction.reply({ content: 'บัญชีนี้มี role Verified อยู่แล้ว', ephemeral: true });
   }
-  let notVerifiedRole = interaction.guild.roles.cache.find(role => role.name === 'Not Verified');
+  let notVerifiedRole = await verificationRole(interaction.guild, 'notVerified');
   notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification pending' });
   await member.roles.add(notVerifiedRole, 'Verification request is pending admin approval');
   const safeName = steamName.trim().slice(0, 64) || 'ไม่ระบุ';
@@ -403,16 +425,16 @@ async function handleVerificationDecision(interaction, approved) {
   const steamName = embedField(old, 'Steam name');
   const member = await interaction.guild.members.fetch(userId).catch(() => null);
   if (!member) return interaction.editReply('ไม่พบสมาชิกใน Discord; ยังไม่ได้อัปเดตยศ');
-  let notVerifiedRole = interaction.guild.roles.cache.find(item => item.name === 'Not Verified');
+  let notVerifiedRole = await verificationRole(interaction.guild, 'notVerified');
   notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification status' });
   if (approved) {
-    let role = interaction.guild.roles.cache.find(item => item.name === 'Verified');
+    let role = await verificationRole(interaction.guild, 'verified');
     role ||= await interaction.guild.roles.create({ name: 'Verified', reason: 'Verification approved by an administrator' });
     if (member.roles.cache.has(notVerifiedRole.id)) await member.roles.remove(notVerifiedRole, 'Verification approved');
     await member.roles.add(role, `Verified; Steam ID: ${steamId}`);
     if (approvedWhitelistCache) approvedWhitelistCache.set(steamId, steamName);
   } else {
-    const verifiedRole = interaction.guild.roles.cache.find(item => item.name === 'Verified');
+    const verifiedRole = await verificationRole(interaction.guild, 'verified');
     if (verifiedRole && member.roles.cache.has(verifiedRole.id))
       await member.roles.remove(verifiedRole, 'Verification was rejected');
     if (!member.roles.cache.has(notVerifiedRole.id))
