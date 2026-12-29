@@ -97,6 +97,7 @@ const setupCommand = new SlashCommandBuilder()
 
 const client = new Client({ intents: [
   GatewayIntentBits.Guilds,
+  GatewayIntentBits.GuildMembers,
   GatewayIntentBits.GuildMessages,
   GatewayIntentBits.MessageContent,
 ] });
@@ -365,26 +366,28 @@ async function logVerification(interaction, verified, reason, steamName) {
 }
 
 async function handleVerify(interaction) {
+  await interaction.deferReply({ ephemeral: true });
   const rawId = interaction.fields.getTextInputValue('discord_id').trim();
   const steamId = interaction.fields.getTextInputValue('steam_id').trim();
   const steamName = interaction.fields.getTextInputValue('steam_name').trim();
   if (!/^\d{5,20}$/.test(rawId) || rawId !== interaction.user.id) {
     await logVerification(interaction, false, 'Discord ID ไม่ตรงกับบัญชีที่กด Verify', steamName);
-    return interaction.reply({ content: 'Discord ID ไม่ตรงกับบัญชีที่กด Verify', ephemeral: true });
+    return interaction.editReply('Discord ID ไม่ตรงกับบัญชีที่กด Verify');
   }
   if (!/^\d{5,20}$/.test(steamId)) {
     await logVerification(interaction, false, 'Steam ID ต้องเป็นตัวเลข 5–20 หลัก', steamName);
-    return interaction.reply({ content: 'Steam ID ต้องเป็นตัวเลข 5–20 หลัก', ephemeral: true });
+    return interaction.editReply('Steam ID ต้องเป็นตัวเลข 5–20 หลัก');
   }
   const channel = await getVerifyChannel();
   if (!channel?.isTextBased()) {
-    return interaction.reply({ content: 'ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน', ephemeral: true });
+    return interaction.editReply('ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน');
   }
+  await interaction.editReply('รับข้อมูลแล้ว กำลังส่งคำขอ Verify…');
   const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-  if (!member) return interaction.reply({ content: 'ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord', ephemeral: true });
+  if (!member) return interaction.editReply('ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord');
   const existingVerifiedRole = await verificationRole(interaction.guild, 'verified');
   if (existingVerifiedRole && member.roles.cache.has(existingVerifiedRole.id)) {
-    return interaction.reply({ content: 'บัญชีนี้มี role Verified อยู่แล้ว', ephemeral: true });
+    return interaction.editReply('บัญชีนี้มี role ที่ตั้งไว้สำหรับผู้ผ่าน Verify อยู่แล้ว');
   }
   let notVerifiedRole = await verificationRole(interaction.guild, 'notVerified');
   notVerifiedRole ||= await interaction.guild.roles.create({ name: 'Not Verified', reason: 'Mirage verification pending' });
@@ -402,7 +405,7 @@ async function handleVerify(interaction) {
     )
     .setTimestamp();
   await channel.send({ embeds: [requestEmbed], components: [verificationDecisionView()] });
-  await interaction.reply({ content: 'ส่งคำขอ Verify แล้ว รอแอดมินกด Verify หรือ ไม่ Verify ในห้อง verifypp', ephemeral: true });
+  await interaction.editReply('ส่งคำขอ Verify แล้ว รอแอดมินกด Verify หรือ ไม่ Verify ในห้อง verifypp');
 }
 
 async function handleVerificationDecision(interaction, approved) {
@@ -420,6 +423,7 @@ async function handleVerificationDecision(interaction, approved) {
     return;
   }
   await interaction.deferReply({ ephemeral: true });
+  await interaction.editReply(approved ? 'กำลังมอบ role และเพิ่ม whitelist…' : 'กำลังบันทึกผล Not Verified…');
   const userId = embedField(old, 'Discord user ID');
   const steamId = embedField(old, 'Steam ID');
   const steamName = embedField(old, 'Steam name');
@@ -552,6 +556,21 @@ client.on(Events.MessageCreate, async message => {
     });
   } catch (error) {
     console.error(`dnth ban failed for ${message.author.tag}:`, error.message);
+  }
+});
+
+// Apply the configured pending role only when a member joins; this is event-driven
+// and avoids repeatedly scanning the whole guild on Render.
+client.on(Events.GuildMemberAdd, async member => {
+  try {
+    const role = await verificationRole(member.guild, 'notVerified');
+    if (!role) {
+      console.error(`Not Verified role is not configured for guild ${member.guild.id}; run /setup verify`);
+      return;
+    }
+    await member.roles.add(role, 'Mirage: member has not completed verification');
+  } catch (error) {
+    console.error(`Could not assign Not Verified role to ${member.user.tag}:`, error.message);
   }
 });
 
