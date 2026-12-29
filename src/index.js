@@ -367,22 +367,27 @@ async function logVerification(interaction, verified, reason, steamName) {
 
 async function handleVerify(interaction) {
   await interaction.deferReply({ ephemeral: true });
+  await interaction.editReply('กำลังตรวจสอบ Discord ID และ Steam ID…');
   const rawId = interaction.fields.getTextInputValue('discord_id').trim();
   const steamId = interaction.fields.getTextInputValue('steam_id').trim();
   const steamName = interaction.fields.getTextInputValue('steam_name').trim();
   if (!/^\d{5,20}$/.test(rawId) || rawId !== interaction.user.id) {
-    await logVerification(interaction, false, 'Discord ID ไม่ตรงกับบัญชีที่กด Verify', steamName);
-    return interaction.editReply('Discord ID ไม่ตรงกับบัญชีที่กด Verify');
+    await interaction.editReply('Discord ID ไม่ตรงกับบัญชีที่กด Verify');
+    void logVerification(interaction, false, 'Discord ID ไม่ตรงกับบัญชีที่กด Verify', steamName)
+      .catch(error => console.error('Verification failure log failed:', error.message));
+    return;
   }
   if (!/^\d{5,20}$/.test(steamId)) {
-    await logVerification(interaction, false, 'Steam ID ต้องเป็นตัวเลข 5–20 หลัก', steamName);
-    return interaction.editReply('Steam ID ต้องเป็นตัวเลข 5–20 หลัก');
+    await interaction.editReply('Steam ID ต้องเป็นตัวเลข 5–20 หลัก');
+    void logVerification(interaction, false, 'Steam ID ต้องเป็นตัวเลข 5–20 หลัก', steamName)
+      .catch(error => console.error('Verification failure log failed:', error.message));
+    return;
   }
   const channel = await getVerifyChannel();
   if (!channel?.isTextBased()) {
     return interaction.editReply('ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน');
   }
-  await interaction.editReply('รับข้อมูลแล้ว กำลังส่งคำขอ Verify…');
+  await interaction.editReply('ข้อมูลถูกต้อง กำลังส่งคำขอ Verify…');
   const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
   if (!member) return interaction.editReply('ไม่พบสมาชิกในเซิร์ฟเวอร์ Discord');
   const existingVerifiedRole = await verificationRole(interaction.guild, 'verified');
