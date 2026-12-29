@@ -146,9 +146,9 @@ async function readBody(req, maxBytes = 16384) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
 }
 
-async function getVerifyChannel() {
+async function getVerifyChannel(targetGuildId = guildId) {
   const id = process.env.VERIFYPP_CHANNEL_ID?.trim() ||
-    (guildId ? configured(guildId, 'verifypp') : null);
+    (targetGuildId ? configured(targetGuildId, 'verifypp') : null);
   if (!id) return null;
   return client.channels.cache.get(id) || await client.channels.fetch(id).catch(error => {
     console.error('Verify channel fetch failed:', error.message);
@@ -372,7 +372,7 @@ async function logVerification(interaction, verified, reason, steamName) {
 async function handleVerify(interaction) {
   // Reply with visible progress immediately. A deferred reply leaves Discord's
   // indefinite "thinking" state visible if a later request stalls.
-  await interaction.reply({ content: 'กำลังตรวจสอบ Discord ID และ Steam ID…', ephemeral: true });
+  await interaction.reply({ content: 'รับข้อมูลแล้ว กำลังตรวจ Discord ID/Steam ID และส่งคำขอ…', ephemeral: true });
   const rawId = interaction.fields.getTextInputValue('discord_id').trim();
   const steamId = interaction.fields.getTextInputValue('steam_id').trim();
   const steamName = interaction.fields.getTextInputValue('steam_name').trim();
@@ -388,8 +388,7 @@ async function handleVerify(interaction) {
       .catch(error => console.error('Verification failure log failed:', error.message));
     return;
   }
-  await interaction.editReply('ข้อมูลถูกต้อง กำลังส่งคำขอไปยังห้อง verifypp…');
-  const channel = await getVerifyChannel();
+  const channel = await getVerifyChannel(interaction.guildId);
   if (!channel?.isTextBased()) {
     return interaction.editReply('ยังไม่ได้ตั้งห้องรับคำขอ Verify กรุณาให้แอดมินตั้ง /setup verifypp ก่อน');
   }
