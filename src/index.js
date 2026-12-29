@@ -188,8 +188,13 @@ async function getApprovedWhitelist() {
 // Render health endpoint and event-driven bot bridge; no polling loop is used.
 const healthServer = http.createServer(async (req, res) => {
   const pathname = new URL(req.url || '/', 'http://localhost').pathname;
-  if (req.method === 'GET' && (pathname === '/' || pathname === '/healthz')) {
-    sendJson(res, 200, { ok: true, service: 'mirage-discord-bot' });
+  if (['GET', 'HEAD'].includes(req.method) && (pathname === '/' || pathname === '/health' || pathname === '/healthz')) {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end();
+    } else {
+      sendJson(res, 200, { ok: true, service: 'mirage-discord-bot' });
+    }
     return;
   }
   if (req.method === 'GET' && pathname === '/api/server-status') {
