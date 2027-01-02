@@ -310,14 +310,18 @@ function verificationModal() {
 }
 
 async function setup(interaction) {
+  // Acknowledge slash commands before doing channel/role API calls. Discord
+  // requires an initial response within 3 seconds; these calls can occasionally
+  // take longer, which otherwise appears as "The application did not respond".
+  await interaction.deferReply({ ephemeral: true });
   if (!interaction.memberPermissions?.has('Administrator')) {
-    await interaction.reply({ content: 'ต้องเป็นผู้ดูแลเซิร์ฟเวอร์', ephemeral: true });
+    await interaction.editReply({ content: 'ต้องเป็นผู้ดูแลเซิร์ฟเวอร์' });
     return;
   }
   const sub = interaction.options.getSubcommand();
   const channel = interaction.options.getChannel('channel');
   if (!channel?.isTextBased() || !channel.guild) {
-    await interaction.reply({ content: 'กรุณาเลือกห้องข้อความในเซิร์ฟเวอร์', ephemeral: true });
+    await interaction.editReply({ content: 'กรุณาเลือกห้องข้อความในเซิร์ฟเวอร์' });
     return;
   }
 
@@ -325,7 +329,7 @@ async function setup(interaction) {
     const verifiedRole = interaction.options.getRole('verified_role');
     const notVerifiedRole = interaction.options.getRole('not_verified_role');
     if (verifiedRole.id === notVerifiedRole.id) {
-      await interaction.reply({ content: 'กรุณาเลือกยศผ่านและยศไม่ผ่านให้ต่างกัน', ephemeral: true });
+      await interaction.editReply({ content: 'กรุณาเลือกยศผ่านและยศไม่ผ่านให้ต่างกัน' });
       return;
     }
     saveSetting(interaction.guildId, 'verificationRoles', {
@@ -339,14 +343,14 @@ async function setup(interaction) {
       components: [verifyView()],
     });
     saveSetting(interaction.guildId, 'verify', channel.id);
-    await interaction.reply({ content: `ตั้งค่าห้อง Verify เป็น ${channel} และเลือกยศ ${verifiedRole} / ${notVerifiedRole} แล้ว`, ephemeral: true });
+    await interaction.editReply({ content: `ตั้งค่าห้อง Verify เป็น ${channel} และเลือกยศ ${verifiedRole} / ${notVerifiedRole} แล้ว` });
   } else if (sub === 'verifypp') {
     saveSetting(interaction.guildId, 'verifypp', channel.id);
     approvedWhitelistCache = null;
-    await interaction.reply({ content: `ตั้งห้องผล Verify เป็น ${channel} แล้ว`, ephemeral: true });
+    await interaction.editReply({ content: `ตั้งห้องผล Verify เป็น ${channel} แล้ว` });
   } else if (sub === 'dnth') {
     saveSetting(interaction.guildId, 'dnth', channel.id);
-    await interaction.reply({ content: `เปิด dnth ใน ${channel} แล้ว สมาชิกที่ส่งข้อความจะถูกแบนถาวรทันที`, ephemeral: true });
+    await interaction.editReply({ content: `เปิด dnth ใน ${channel} แล้ว สมาชิกที่ส่งข้อความจะถูกแบนถาวรทันที` });
   } else if (sub === 'serverst') {
     const previousTarget = configured(interaction.guildId, 'serverst');
     if (previousTarget?.messageId && previousTarget.channelId) {
@@ -363,7 +367,7 @@ async function setup(interaction) {
     }
     const message = await channel.send({ embeds: [serverStatusEmbed()] });
     saveSetting(interaction.guildId, 'serverst', { channelId: channel.id, messageId: message.id });
-    await interaction.reply({ content: `ตั้ง embed สถานะใน ${channel} แล้ว`, ephemeral: true });
+    await interaction.editReply({ content: `ตั้ง embed สถานะใน ${channel} แล้ว` });
   }
 }
 
